@@ -1,10 +1,11 @@
 //@version=5
 // ════════════════════════════════════════════════════════════════════════════
-//  QIE — QUANTUM INSTITUTIONAL ENGINE
+//  QIE — QUANTUM INSTITUTIONAL ENGINE v1.1 (FIXED)
 //  محرك المؤسسات الكمي — مؤشر خارق خارج الصندوق
 //  يجمع: SMC + Order Block Level 3 + FVG + Liquidity Sweep + Kalman Filter
 //        + Regime Detection + Z-Score + VWAP + Premium/Discount + Killzones
 //  Pine Script v5 — TradingView — No Repaint (bar-close confirmed)
+//  v1.1 Fix: 'already defined' errors (atrVal, kfSlope) + for-loop by -1
 // ════════════════════════════════════════════════════════════════════════════
 indicator("QIE — Quantum Institutional Engine | محرك المؤسسات الكمي",
      shorttitle = "QIE Engine",
@@ -68,8 +69,7 @@ colFVG        = input.color(color.new(#2962ff, 0), "FVG", group = "8) Colors | �
 colKalman     = input.color(color.new(#ffaa00, 0), "Kalman", group = "8) Colors | الألوان")
 
 // ─────────────────────────────── CORE MATH ───────────────────────────────
-atrVal   = ta.atr(14)
-atrVal   = nz(atrVal, syminfo.mintick)
+atrVal   = nz(ta.atr(14), syminfo.mintick)
 smaZ     = ta.sma(close, zLen)
 sdZ      = ta.stdev(close, zLen)
 zScore   = sdZ > 0 ? (close - smaZ) / sdZ : 0.0
@@ -110,8 +110,7 @@ else
     kfLevel := kfLevel + kGain * err
     kfVelo  := kfVelo + 0.01 * kGain * err
     kfP     := (1 - kGain) * kfP
-kfSlope  = kfLevel - kfLevel[1]
-kfSlope  = nz(kfSlope, 0.0)
+kfSlope  = nz(kfLevel - kfLevel[1], 0.0)
 
 // ─────────────────────────────── REGIME DETECTION ───────────────────────────────
 [diP, diM, adxVal] = ta.dmi(14, 14)
@@ -125,8 +124,7 @@ regimeStr    = isExplosive ? "EXPLOSIVE 💥" : isTrending ? "TRENDING 📈" : i
 regimeCol    = isExplosive ? color.new(#ff00ff, 0) : isTrending ? color.new(#00ff88, 0) : isCompressed ? color.new(#ffaa00, 0) : isRanging ? color.new(#888888, 0) : color.new(#aaaaaa, 0)
 
 // ─────────────────────────────── VWAP ───────────────────────────────
-vwapVal    = ta.vwap(hlc3)
-vwapVal    := nz(vwapVal, close)
+vwapVal    = nz(ta.vwap(hlc3), close)
 kalmanVWAP = ta.ema(vwapVal, 14)  // smoothed VWAP (Kalman-style baseline)
 
 // ─────────────────────────────── PREMIUM / DISCOUNT ───────────────────────────────
@@ -239,7 +237,7 @@ if useFVG and fvgValidBear
 
 // Mitigate FVGs (close through = filled)
 if array.size(fvgBoxes) > 0
-    for i = array.size(fvgBoxes) - 1 to 0
+    for i = array.size(fvgBoxes) - 1 to 0 by -1
         top = array.get(fvgTops, i)
         bot = array.get(fvgBots, i)
         isBull = array.get(fvgBull, i)
@@ -306,9 +304,9 @@ var int[] obScores = array.new_int()
 var bool[] obMitigated = array.new_bool()
 var label[] obLabels = array.new_label()
 
-f_createOB(_isBull, _score) =>
-    top = _isBull ? high[1] : high[1]
-    bot = _isBull ? low[1] : low[1]
+f_createOB(_isBull, _score, _top, _bot) =>
+    top = _top
+    bot = _bot
     lvl = _score >= minScoreL3 ? "L3" : _score >= 50 ? "L2" : "L1"
     baseCol = _isBull ? colBull : colBear
     fillCol = _score >= minScoreL3 ? color.new(baseCol, 70) : color.new(baseCol, 85)
@@ -323,13 +321,13 @@ f_createOB(_isBull, _score) =>
     array.push(obLabels, l)
 
 if useOB and bullOBCand and (not showOnlyL3 or scoreBull >= minScoreL3)
-    f_createOB(true, scoreBull)
+    f_createOB(true, scoreBull, high[1], low[1])
 if useOB and bearOBCand and (not showOnlyL3 or scoreBear >= minScoreL3)
-    f_createOB(false, scoreBear)
+    f_createOB(false, scoreBear, high[1], low[1])
 
 // OB Mitigation + Breaker flip
 if array.size(obBoxes) > 0
-    for i = array.size(obBoxes) - 1 to 0
+    for i = array.size(obBoxes) - 1 to 0 by -1
         top = array.get(obTops, i)
         bot = array.get(obBots, i)
         isBull = array.get(obBullArr, i)
