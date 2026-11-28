@@ -1,11 +1,11 @@
 //@version=5
 // ════════════════════════════════════════════════════════════════════════════
-//  QIE — QUANTUM INSTITUTIONAL ENGINE v1.1 (FIXED)
+//  QIE — QUANTUM INSTITUTIONAL ENGINE v1.2 (FIXED)
 //  محرك المؤسسات الكمي — مؤشر خارق خارج الصندوق
 //  يجمع: SMC + Order Block Level 3 + FVG + Liquidity Sweep + Kalman Filter
 //        + Regime Detection + Z-Score + VWAP + Premium/Discount + Killzones
 //  Pine Script v5 — TradingView — No Repaint (bar-close confirmed)
-//  v1.1 Fix: 'already defined' errors (atrVal, kfSlope) + for-loop by -1
+//  v1.2 Fix: RE10021 step>0 — Pine v5 forbids 'by -1', reverse loop is automatic when start>end
 // ════════════════════════════════════════════════════════════════════════════
 indicator("QIE — Quantum Institutional Engine | محرك المؤسسات الكمي",
      shorttitle = "QIE Engine",
@@ -237,7 +237,7 @@ if useFVG and fvgValidBear
 
 // Mitigate FVGs (close through = filled)
 if array.size(fvgBoxes) > 0
-    for i = array.size(fvgBoxes) - 1 to 0 by -1
+    for i = array.size(fvgBoxes) - 1 to 0
         top = array.get(fvgTops, i)
         bot = array.get(fvgBots, i)
         isBull = array.get(fvgBull, i)
@@ -327,7 +327,7 @@ if useOB and bearOBCand and (not showOnlyL3 or scoreBear >= minScoreL3)
 
 // OB Mitigation + Breaker flip
 if array.size(obBoxes) > 0
-    for i = array.size(obBoxes) - 1 to 0 by -1
+    for i = array.size(obBoxes) - 1 to 0
         top = array.get(obTops, i)
         bot = array.get(obBots, i)
         isBull = array.get(obBullArr, i)
