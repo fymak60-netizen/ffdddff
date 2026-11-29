@@ -1,0 +1,200 @@
+//@version=5
+// ════════════════════════════════════════════════════════════════════════════
+//  QIE SCENARIO SIMULATOR — محاكي السيناريوهات والمسار الوهمي
+//  Monte Carlo Path Projector — يجرب 50 سيناريو ويرسم أقرب نتيجة
+//  BUY % / SELL % + Median Path (خط وهمي) + Confidence Cone + Ghost Candles
+//  Pine Script v5 — TradingView
+// ════════════════════════════════════════════════════════════════════════════
+indicator("QIE Scenario Simulator | محاكي السيناريوهات",
+     shorttitle = "QIE Simulator",
+     overlay = true,
+     max_lines_count = 500,
+     max_labels_count = 500,
+     max_boxes_count = 500,
+     max_bars_back = 5000)
+
+// ─────────────────────────────── INPUTS ───────────────────────────────
+simsInput   = input.int(50, "Number of Scenarios (Simulations)", minval = 20, maxval = 100, step = 10, group = "1) Simulator | المحاكي")
+stepsInput  = input.int(25, "Steps Ahead (Future Bars)", minval = 10, maxval = 50, step = 5, group = "1) Simulator | المحاكي")
+volMult     = input.float(0.6, "Volatility × ATR", minval = 0.2, maxval = 1.5, step = 0.1, group = "1) Simulator | المحاكي")
+showMedian  = input.bool(true, "Show Median Path (الخط الوهمي)", group = "2) Paths | المسارات")
+showCone    = input.bool(true, "Show Confidence Cone (المخروط)", group = "2) Paths | المسارات")
+showGhost   = input.bool(true, "Show Ghost Candles (شموع وهمية)", group = "2) Paths | المسارات")
+showProb    = input.bool(true, "Show Probability Label", group = "2) Paths | المسارات")
+useKalman   = input.bool(true, "Kalman Trend Bias", group = "3) Bias Engine | محرك الاتجاه")
+kalmanQ     = input.float(0.01, "Kalman Q", minval = 0.001, maxval = 0.1, step = 0.001, group = "3) Bias Engine | محرك الاتجاه")
+kalmanR     = input.float(0.1, "Kalman R", minval = 0.01, maxval = 1.0, step = 0.01, group = "3) Bias Engine | محرك الاتجاه")
+useDashboard= input.bool(true, "Show Dashboard", group = "4) Dashboard | اللوحة")
+
+// ─────────────────────────────── CORE ───────────────────────────────
+atrVal  = nz(ta.atr(14), syminfo.mintick)
+emaFast = ta.ema(close, 9)
+emaSlow = ta.ema(close, 21)
+rsiVal  = ta.rsi(close, 14)
+sma50   = ta.sma(close, 50)
+sd50    = ta.stdev(close, 50)
+zScore  = sd50 > 0 ? (close - sma50) / sd50 : 0.0
+vwapVal = nz(ta.vwap(hlc3), close)
+
+// Kalman (1D Level + Velocity)
+var float kfLevel = na
+var float kfVelo  = 0.0
+var float kfP     = 1.0
+if na(kfLevel)
+    kfLevel := close
+    kfVelo  := 0.0
+    kfP     := 1.0
+else
+    kfLevel := kfLevel + kfVelo
+    kfP     := kfP + kalmanQ
+    kGain   = kfP / (kfP + kalmanR)
+    err     = close - kfLevel
+    kfLevel := kfLevel + kGain * err
+    kfVelo  := kfVelo + 0.01 * kGain * err
+    kfP     := (1 - kGain) * kfP
+kfSlope = nz(kfLevel - kfLevel[1], 0.0)
+
+// Bias Score: -100 (bearish) to +100 (bullish)
+biasScore = 0.0
+biasScore += close > emaSlow ? 25.0 : -25.0
+biasScore += emaFast > emaSlow ? 20.0 : -20.0
+biasScore += kfSlope > 0 ? 20.0 : -20.0
+biasScore += close > vwapVal ? 15.0 : -15.0
+biasScore += rsiVal > 55 ? 10.0 : rsiVal < 45 ? -10.0 : 0.0
+biasScore += zScore < -1.0 ? 10.0 : zScore > 1.0 ? -10.0 : 0.0  // mean reversion
+drift     = biasScore / 100.0 * atrVal * 0.18  // expected move per step
+
+// Pseudo-random deterministic (changes each bar = animation)
+f_rand(_seed, _step) =>
+    raw  = math.sin(_seed * 12.9898 + _step * 78.233 + bar_index * 0.017) * 43758.5453
+    frac = raw - math.floor(raw)
+    frac * 2.0 - 1.0
+
+// ─────────────────────────────── STORAGE ───────────────────────────────
+var line[] medianLines = array.new_line()
+var line[] upperLines  = array.new_line()
+var line[] lowerLines  = array.new_line()
+var box[] ghostBoxes   = array.new_box()
+var label probLabel    = na
+var label targetLabel  = na
+
+f_clearAll() =>
+    if array.size(medianLines) > 0
+        for i = 0 to array.size(medianLines) - 1
+            line.delete(array.get(medianLines, i))
+        array.clear(medianLines)
+    if array.size(upperLines) > 0
+        for i = 0 to array.size(upperLines) - 1
+            line.delete(array.get(upperLines, i))
+        array.clear(upperLines)
+    if array.size(lowerLines) > 0
+        for i = 0 to array.size(lowerLines) - 1
+            line.delete(array.get(lowerLines, i))
+        array.clear(lowerLines)
+    if array.size(ghostBoxes) > 0
+        for i = 0 to array.size(ghostBoxes) - 1
+            box.delete(array.get(ghostBoxes, i))
+        array.clear(ghostBoxes)
+    if not na(probLabel)
+        label.delete(probLabel)
+    if not na(targetLabel)
+        label.delete(targetLabel)
+
+// ─────────────────────────────── MONTE CARLO (Last Bar Only) ───────────────────────────────
+var float probBull = 50.0
+var float expectedMove = 0.0
+var float medianEnd = na
+var float upperEnd = na
+var float lowerEnd = na
+
+if barstate.islast
+    f_clearAll()
+    sims  = simsInput
+    steps = stepsInput
+    // Accumulators per step
+    sumArr = array.new_float()
+    sqArr  = array.new_float()
+    for s = 0 to steps - 1
+        array.push(sumArr, 0.0)
+        array.push(sqArr, 0.0)
+    upCount = 0
+    // Run simulations
+    for sim = 0 to sims - 1
+        price = close
+        for step = 0 to steps - 1
+            r = f_rand(sim, step)
+            price += drift + r * atrVal * volMult
+            array.set(sumArr, step, array.get(sumArr, step) + price)
+            array.set(sqArr, step, array.get(sqArr, step) + price * price)
+        if price > close
+            upCount += 1
+    probBull := upCount / sims * 100.0
+    // Mean / Std per step
+    meanArr  = array.new_float()
+    upperArr = array.new_float()
+    lowerArr = array.new_float()
+    array.push(meanArr, close)
+    array.push(upperArr, close)
+    array.push(lowerArr, close)
+    for step = 0 to steps - 1
+        m = array.get(sumArr, step) / sims
+        v = array.get(sqArr, step) / sims - m * m
+        sd = math.sqrt(math.max(v, 0.0))
+        array.push(meanArr, m)
+        array.push(upperArr, m + sd)
+        array.push(lowerArr, m - sd)
+    medianEnd := array.get(meanArr, steps)
+    upperEnd  := array.get(upperArr, steps)
+    lowerEnd  := array.get(lowerArr, steps)
+    expectedMove := medianEnd - close
+    // Colors by probability
+    pathCol = probBull >= 60 ? color.new(#00ff88, 0) : probBull <= 40 ? color.new(#ff3355, 0) : color.new(#ffaa00, 0)
+    // Draw Median Path (الخط الوهمي المتحرك)
+    if showMedian
+        for step = 0 to steps - 1
+            ln = line.new(bar_index + step, array.get(meanArr, step), bar_index + step + 1, array.get(meanArr, step + 1), xloc = xloc.bar_index, color = pathCol, style = line.style_dashed, width = 2)
+            array.push(medianLines, ln)
+    // Draw Confidence Cone
+    if showCone
+        for step = 0 to steps - 1
+            lnU = line.new(bar_index + step, array.get(upperArr, step), bar_index + step + 1, array.get(upperArr, step + 1), xloc = xloc.bar_index, color = color.new(pathCol, 60), style = line.style_dotted, width = 1)
+            lnL = line.new(bar_index + step, array.get(lowerArr, step), bar_index + step + 1, array.get(lowerArr, step + 1), xloc = xloc.bar_index, color = color.new(pathCol, 60), style = line.style_dotted, width = 1)
+            array.push(upperLines, lnU)
+            array.push(lowerLines, lnL)
+    // Draw Ghost Candles (شموع وهمية)
+    if showGhost
+        for step = 0 to steps - 1
+            m = array.get(meanArr, step + 1)
+            bx = box.new(bar_index + step + 1, m + atrVal * 0.35, bar_index + step + 1, m - atrVal * 0.35, xloc = xloc.bar_index, border_color = color.new(pathCol, 30), bgcolor = color.new(pathCol, 88))
+            array.push(ghostBoxes, bx)
+    // Probability Label at end of path
+    if showProb
+        dirTxt = probBull >= 60 ? "BUY 🟢" : probBull <= 40 ? "SELL 🔴" : "WAIT ⚪"
+        probLabel := label.new(bar_index + steps, medianEnd, dirTxt + " " + str.tostring(probBull, "#") + "%", style = label.style_label_left, color = pathCol, textcolor = color.white, size = size.small)
+        targetLabel := label.new(bar_index + steps, upperEnd, "Target: " + str.tostring(medianEnd, "#.##"), style = label.style_label_left, color = color.new(#111111, 20), textcolor = color.white, size = size.tiny)
+
+// ─────────────────────────────── DASHBOARD ───────────────────────────────
+var table dash = table.new(position.top_right, 2, 8, bgcolor = color.new(#0a0a0a, 15), border_width = 1)
+if useDashboard and barstate.islast
+    dirStr = probBull >= 60 ? "BUY 🟢" : probBull <= 40 ? "SELL 🔴" : "WAIT ⚪"
+    dirCol = probBull >= 60 ? color.new(#00ff88, 0) : probBull <= 40 ? color.new(#ff3355, 0) : color.new(#ffaa00, 0)
+    table.cell(dash, 0, 0, "SCENARIO SIM", text_color = color.white, bgcolor = color.new(#7b1fa2, 0), text_size = size.small)
+    table.cell(dash, 1, 0, dirStr, text_color = color.white, bgcolor = dirCol, text_size = size.small)
+    table.cell(dash, 0, 1, "Prob Bull", text_color = color.white, text_size = size.small)
+    table.cell(dash, 1, 1, str.tostring(probBull, "#") + "%", text_color = color.new(#00ff88, 0), text_size = size.small)
+    table.cell(dash, 0, 2, "Prob Bear", text_color = color.white, text_size = size.small)
+    table.cell(dash, 1, 2, str.tostring(100.0 - probBull, "#") + "%", text_color = color.new(#ff3355, 0), text_size = size.small)
+    table.cell(dash, 0, 3, "Bias Score", text_color = color.white, text_size = size.small)
+    table.cell(dash, 1, 3, str.tostring(biasScore, "#"), text_color = color.white, text_size = size.small)
+    table.cell(dash, 0, 4, "Expected", text_color = color.white, text_size = size.small)
+    table.cell(dash, 1, 4, (expectedMove >= 0 ? "+" : "") + str.tostring(expectedMove, "#.##"), text_color = expectedMove >= 0 ? color.new(#00ff88, 0) : color.new(#ff3355, 0), text_size = size.small)
+    table.cell(dash, 0, 5, "Median End", text_color = color.white, text_size = size.small)
+    table.cell(dash, 1, 5, str.tostring(medianEnd, "#.##"), text_color = color.white, text_size = size.small)
+    table.cell(dash, 0, 6, "Range", text_color = color.white, text_size = size.small)
+    table.cell(dash, 1, 6, str.tostring(lowerEnd, "#") + " - " + str.tostring(upperEnd, "#"), text_color = color.white, text_size = size.small)
+    table.cell(dash, 0, 7, "Sims", text_color = color.white, text_size = size.small)
+    table.cell(dash, 1, 7, str.tostring(simsInput) + " x " + str.tostring(stepsInput), text_color = color.white, text_size = size.small)
+
+// ─────────────────────────────── ALERTS ───────────────────────────────
+alertcondition(barstate.islast and probBull >= 70, "Simulator BUY 70%+", "QIE Simulator: BUY probability 70%+ 🟢")
+alertcondition(barstate.islast and probBull <= 30, "Simulator SELL 70%+", "QIE Simulator: SELL probability 70%+ 🔴")
